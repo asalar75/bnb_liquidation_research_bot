@@ -1,0 +1,41 @@
+{
+  "scan_time_utc": "2026-12-25T13:30:52.426297+00:00",
+  "chain_id": 56,
+  "initial_block": 45678900,
+  "final_block": 45678900,
+  "positions_fetched": 2,
+  "unique_accounts_found": 2,
+  "accounts_selected": 2,
+  "accounts_validated": 1,
+  "accounts_failed": 1,
+  "rpc_errors": 1,
+  "total_retries": 4,
+  "results": [
+    {
+      "account": "0xaa",
+      "snapshot_block": 45678900,
+      "block_delta": 0,
+      "status": "NOT LIQUIDATABLE NOW",
+      "collateral_usd": 100.0,
+      "debt_usd": 50.0,
+      "liquidation_threshold": 80,
+      "health_factor": 2.0,
+      "error": null,
+      "retry_count": 0
+    },
+    {
+      "account": "0xbb",
+      "snapshot_block": 45678900,
+      "block_delta": 0,
+      "status": "RPC ERROR",
+      "collateral_usd": null,
+      "debt_usd": null,
+      "liquidation_threshold": null,
+      "health_factor": null,
+      "error": "missing trie node",
+      "retry_count": 4
+    }
+  ],
+  "candidates_count": 0,
+  "near_count": 0
+}

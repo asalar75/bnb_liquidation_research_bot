@@ -1,0 +1,3 @@
+account,snapshot_block,block_delta,status,collateral_usd,debt_usd,liquidation_threshold,health_factor,error,retry_count
+0xaa,45678900,0,NOT LIQUIDATABLE NOW,100.0,50.0,80,2.0,,0
+0xbb,45678900,0,RPC ERROR,,,,,missing trie node,4

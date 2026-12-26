@@ -1,0 +1,63 @@
+import os
+import json
+import csv
+import time
+import random
+import requests
+from decimal import Decimal
+from datetime import datetime, timezone
+from web3 import Web3
+
+# ---------------- CONFIG ----------------
+
+RPC_URL = "https://bsc-dataseed.bnbchain.org"
+
+GRAPH_API_KEY = os.getenv("GRAPH_API_KEY")
+SUBGRAPH_ID = "43jbGkvSw55sMvYyF6MZieksmJbajMu3hNGF8PN9ucuP"
+
+POOL_ADDRESS = Web3.to_checksum_address(
+    "0x6807dc923806fE8Fd134338EABCA509979a7e0cB"
+)
+
+MARKET_IDS = [
+    "0x00901a076785e0906d1028c7d6372d247bec7d61",
+    "0x2e94171493fabe316b6205f1585779c887771e2f",
+    "0x4199cc1f5ed0d796563d7ccb2e036253e2c18281",
+    "0x56a7ddc4e848ebf43845854205ad71d5d5f72d3d",
+    "0x75bd1a659bdc62e4c313950d44a2416fab43e785",
+    "0x9b00a09492a626678e5a3009982191586c444df9",
+    "0xa9251ca9de909cb71783723713b21e4233fbf1b1",
+    "0xbdfd4e51d3c14a232135f04988a42576efb31519",
+]
+
+PAGE_SIZE = 1000
+MAX_POSITIONS = 5000
+MAX_ACCOUNTS = 500
+
+OUTPUT_FILE = "liquidation_scan_results.json"
+OUTPUT_CSV = "liquidation_scan_results.csv"
+
+# Retry policy for temporary RPC failures (incl. missing trie node)
+MAX_RPC_RETRIES = 4
+MAX_ATTEMPTS_PER_ACCOUNT = 1 + MAX_RPC_RETRIES  # 5
+INITIAL_BACKOFF_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 30.0
+
+# If set, all reads are performed against this fixed block number
+# instead of the latest block. READ-ONLY only.
+FIXED_BLOCK_NUMBER = None
+
+POOL_ABI = [{
+    "inputs": [{"name": "user", "type": "address"}],
+    "name": "getUserAccountData",
+    "outputs": [
+        {"name": "totalCollateralBase", "type": "uint256"},
+        {"name": "totalDebtBase", "type": "uint256"},
+        {"name": "availableBorrowsBase", "type": "uint256"},
+        {"name": "currentLiquidationThreshold", "type": "uint256"},
+        {"name": "ltv", "type": "uint256"},
+        {"name": "healthFactor", "type": "uint256"}
+    ],
+    "stateMutability": "view",
+    "type": "function"
+}]
