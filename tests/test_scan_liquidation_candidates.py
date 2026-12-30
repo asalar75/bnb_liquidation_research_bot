@@ -518,7 +518,10 @@ class MainIntegrationTests(unittest.TestCase):
         orig_property = type(mock_w3.eth).block_number
         mock_w3.eth.block_number = PropertyMock(side_effect=_block_number_counter)
         mock_w3.eth.chain_id = 56
-        mock_w3.eth.get_block.return_value = {"number": block_value, "hash": "0xabc"}
+        mock_w3.eth.get_block.return_value = {
+            "number": fixed if fixed is not None else block_value,
+            "hash": "0xabc",
+        }
 
         mock_pool = MagicMock()
         mock_w3.eth.contract.return_value = mock_pool
