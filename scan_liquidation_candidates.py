@@ -500,6 +500,31 @@ def validate_historical_rpc(w3, block_number):
         return False, str(exc)
 
 
+def evaluate_scan_completeness(pagination_complete, positions_limit_reached,
+                                 accounts_limited, failed_accounts,
+                                 rpc_validation_ok, historical_state_read_ok,
+                                 graph_error, block_pinning_supported,
+                                 graph_block_number, rpc_block_number):
+    """Return conservative scan coverage and snapshot-consistency flags."""
+    consistent = bool(
+        pagination_complete
+        and not positions_limit_reached
+        and not accounts_limited
+        and not failed_accounts
+        and rpc_validation_ok
+        and historical_state_read_ok
+        and graph_error is None
+        and block_pinning_supported is True
+        and graph_block_number is not None
+        and graph_block_number == rpc_block_number
+    )
+    return {
+        "consistent_snapshot": consistent,
+        "coverage_status": "COMPLETE" if consistent else "PARTIAL",
+        "scan_complete": consistent,
+    }
+
+
 # ---------------- MAIN ----------------
 
 def main():
@@ -651,21 +676,19 @@ def main():
             and item["snapshot_block"] == block_identifier
             for item in results
         ),
-        "consistent_snapshot": False,
-        "coverage_status": "PARTIAL",
-        "scan_complete": False,
     })
-
-    # COMPLETE requires complete discovery, successful historical header and
-    # state reads, no selection cap/account errors, and identical source blocks.
-    if (pagination_complete and not positions_limit_reached
-            and not accounts_limited and stats["failed"] == 0
-            and rpc_validation_ok and output["historical_state_read_ok"]
-            and graph_error is None and block_pinning_supported is True
-            and graph_block_number == initial_block):
-        output["consistent_snapshot"] = True
-        output["coverage_status"] = "COMPLETE"
-        output["scan_complete"] = True
+    output.update(evaluate_scan_completeness(
+        pagination_complete=pagination_complete,
+        positions_limit_reached=positions_limit_reached,
+        accounts_limited=accounts_limited,
+        failed_accounts=output["failed_accounts"],
+        rpc_validation_ok=rpc_validation_ok,
+        historical_state_read_ok=output["historical_state_read_ok"],
+        graph_error=graph_error,
+        block_pinning_supported=block_pinning_supported,
+        graph_block_number=graph_block_number,
+        rpc_block_number=initial_block,
+    ))
 
     write_outputs(output, results)
 
