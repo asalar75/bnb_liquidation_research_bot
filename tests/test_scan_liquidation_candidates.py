@@ -41,6 +41,71 @@ from scan_liquidation_candidates import (
 )
 
 
+
+
+class SubgraphPaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.sleep_patch = patch("scan_liquidation_candidates.time.sleep")
+        self.sleep_patch.start()
+
+    def tearDown(self):
+        self.sleep_patch.stop()
+
+    def test_first_page_positions_are_included_and_single_page_is_complete(self):
+        page = {
+            "data": {
+                "positions": [
+                    {"account": {"id": "0x0000000000000000000000000000000000000001"}},
+                    {"account": {"id": "0x0000000000000000000000000000000000000002"}},
+                ],
+                "_meta": {"block": {"number": 123, "timestamp": 456}},
+            }
+        }
+        with patch("scan_liquidation_candidates.get_subgraph_url", return_value="url"), \
+             patch("scan_liquidation_candidates.MAX_POSITIONS", 10), \
+             patch("scan_liquidation_candidates.PAGE_SIZE", 5), \
+             patch("scan_liquidation_candidates._subgraph_query_page", return_value=page) as query:
+            result = scan.fetch_accounts()
+
+        total, accounts, block, timestamp, error, complete, pinned, limited = result
+        self.assertEqual(total, 2)
+        self.assertEqual(len(accounts), 2)
+        self.assertEqual((block, timestamp), (123, 456))
+        self.assertIsNone(error)
+        self.assertTrue(complete)
+        self.assertTrue(pinned)
+        self.assertFalse(limited)
+        query.assert_called_once_with("url", 0, page_size=5)
+
+    def test_second_page_uses_incremented_skip_and_block_pin(self):
+        first = {
+            "data": {
+                "positions": [
+                    {"account": {"id": "0x0000000000000000000000000000000000000001"}},
+                    {"account": {"id": "0x0000000000000000000000000000000000000002"}},
+                ],
+                "_meta": {"block": {"number": 123, "timestamp": 456}},
+            }
+        }
+        second = {"data": {"positions": [
+            {"account": {"id": "0x0000000000000000000000000000000000000003"}}
+        ]}}
+        with patch("scan_liquidation_candidates.get_subgraph_url", return_value="url"), \
+             patch("scan_liquidation_candidates.MAX_POSITIONS", 10), \
+             patch("scan_liquidation_candidates.PAGE_SIZE", 2), \
+             patch("scan_liquidation_candidates._subgraph_query_page", side_effect=[first, second]) as query:
+            result = scan.fetch_accounts()
+
+        total, accounts, block, timestamp, error, complete, pinned, limited = result
+        self.assertEqual(total, 3)
+        self.assertEqual(len(accounts), 3)
+        self.assertTrue(complete)
+        self.assertTrue(pinned)
+        self.assertFalse(limited)
+        self.assertEqual(query.call_args_list[0].args, ("url", 0))
+        self.assertEqual(query.call_args_list[1].args, ("url", 2, 123, 2))
+
+
 class ClassifyTests(unittest.TestCase):
     def test_debt_zero(self):
         self.assertEqual(classify_account(Decimal("0"), None), "NO CURRENT DEBT")
@@ -55,8 +120,8 @@ class ClassifyTests(unittest.TestCase):
     def test_not_liquidatable(self):
         self.assertEqual(classify_account(Decimal("100"), Decimal("1.5")), "NOT LIQUIDATABLE NOW")
 
-    def test_no_debt_data(self):
-        self.assertEqual(classify_account(Decimal("100"), None), "NO DEBT DATA")
+    def test_debt_without_health_factor_is_validation_error(self):
+        self.assertEqual(classify_account(Decimal("100"), None), "VALIDATION ERROR")
 
 
 class RetryableErrorTests(unittest.TestCase):
