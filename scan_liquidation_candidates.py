@@ -162,7 +162,7 @@ def fetch_accounts():
     block_pinning_supported = None
     positions_limit_reached = False
 
-    print("\\nFetching open borrower positions...")
+    print("\nFetching open borrower positions...")
     try:
         first_page_size = min(PAGE_SIZE, MAX_POSITIONS)
         first = _subgraph_query_page(url, 0, page_size=first_page_size)
@@ -486,6 +486,18 @@ def write_outputs(output, results):
             writer.writerow({k: item.get(k) for k in csv_fields})
 
 
+def validate_historical_rpc(w3, block_number):
+    """Validate that the RPC can resolve the requested historical block header."""
+    try:
+        header = w3.eth.get_block(block_number)
+        number = header["number"] if isinstance(header, dict) else header.number
+        if int(number) != int(block_number):
+            return False, "RPC returned a different block number"
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+
+
 # ---------------- MAIN ----------------
 
 def main():
@@ -543,6 +555,10 @@ def main():
         initial_block = w3.eth.block_number
         block_identifier = initial_block
         print("Initial snapshot block:", initial_block)
+
+    rpc_validation_ok, rpc_validation_error = validate_historical_rpc(
+        w3, block_identifier
+    )
 
     results = []
     stats = {
@@ -626,15 +642,23 @@ def main():
             if item["status"] in ("RPC ERROR", "VALIDATION ERROR")
         ],
         "validation_errors": stats["validation_errors"],
+        "rpc_validation_ok": rpc_validation_ok,
+        "rpc_validation_error": rpc_validation_error,
+        "historical_state_read_ok": bool(results) and all(
+            item["status"] not in ("RPC ERROR", "VALIDATION ERROR")
+            and item["snapshot_block"] == block_identifier
+            for item in results
+        ),
         "consistent_snapshot": False,
         "coverage_status": "PARTIAL",
         "scan_complete": False,
     })
 
-    # COMPLETE requires complete discovery, no selection cap, no account errors,
-    # and identical graph/RPC block numbers with pinned pagination.
+    # COMPLETE requires complete discovery, successful historical header and
+    # state reads, no selection cap/account errors, and identical source blocks.
     if (pagination_complete and not positions_limit_reached
             and not accounts_limited and stats["failed"] == 0
+            and rpc_validation_ok and output["historical_state_read_ok"]
             and graph_error is None and block_pinning_supported is True
             and graph_block_number == initial_block):
         output["consistent_snapshot"] = True
