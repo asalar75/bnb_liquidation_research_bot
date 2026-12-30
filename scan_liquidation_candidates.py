@@ -80,8 +80,20 @@ def get_subgraph_url():
     )
 
 
-def _subgraph_query_first_page(url):
-    """First page query with _meta to capture block number/timestamp."""
+def _subgraph_query_page(url, offset, graph_block_number=None):
+    """Fetch one deterministic page; include _meta only on the first page."""
+    block_clause = (
+        ", block: { number: %d }" % graph_block_number
+        if graph_block_number is not None else ""
+    )
+    meta_field = """
+      _meta {
+        block {
+          number
+          timestamp
+        }
+      }
+    """ if offset == 0 else ""
     query = """
     {
       positions(
@@ -94,117 +106,50 @@ def _subgraph_query_first_page(url):
           side: BORROWER,
           balance_gt: "0",
           hashClosed: null
-        }
+        }%s
       ) {
         id
-        account {
-          id
-        }
+        account { id }
       }
-      _meta {
-        block {
-          number
-          timestamp
-        }
-      }
+      %s
     }
-    """ % (PAGE_SIZE, json.dumps(MARKET_IDS))
-
-    response = requests.post(
-        url,
-        json={"query": query},
-        timeout=60
-    )
-
+    """ % (PAGE_SIZE, offset, json.dumps(MARKET_IDS), block_clause, meta_field)
+    response = requests.post(url, json={"query": query}, timeout=60)
     if response.status_code != 200:
-        raise RuntimeError(
-            "Graph HTTP error: " + str(response.status_code)
-        )
-
+        raise RuntimeError("Graph HTTP error: " + str(response.status_code))
     result = response.json()
-
     if "errors" in result:
-        raise RuntimeError(
-            "GraphQL error: " + str(result["errors"])
-        )
-
+        raise RuntimeError("GraphQL error: " + str(result["errors"]))
+    if not isinstance(result.get("data"), dict):
+        raise RuntimeError("Graph response is missing data")
     return result
 
 
-def _subgraph_query_subsequent_page(url, use_block_pinning, graph_block_number=None):
-    """Subsequent pages: try block pinning, fall back if unsupported."""
-    if use_block_pinning:
-        query = """
-        {
-          positions(
-            first: %d,
-            skip: %d,
-            orderBy: id,
-            orderDirection: asc,
-            where: {
-              market_in: %s,
-              side: BORROWER,
-              balance_gt: "0",
-              hashClosed: null
-            },
-            block: { number: %d }
-          ) {
-            id
-            account {
-              id
-            }
-          }
-        } """ % (PAGE_SIZE, json.dumps(MARKET_IDS), graph_block_number)
-    else:
-        query = """
-        {
-          positions(
-            first: %d,
-            skip: %d,
-            orderBy: id,
-            orderDirection: asc,
-            where: {
-              market_in: %s,
-              side: BORROWER,
-              balance_gt: "0",
-              hashClosed: null
-            }
-          ) {
-            id
-            account {
-              id
-            }
-          }
-        } """ % (PAGE_SIZE, json.dumps(MARKET_IDS))
-
-    response = requests.post(
-        url,
-        json={"query": query},
-        timeout=60
-    )
-
-    if response.status_code != 200:
-        raise RuntimeError(
-            "Graph HTTP error: " + str(response.status_code)
-        )
-
-    result = response.json()
-
-    if "errors" in result:
-        raise RuntimeError(
-            "GraphQL error: " + str(result["errors"])
-        )
-
-    return result
+def _extract_accounts(positions, accounts):
+    for position in positions:
+        account = position.get("account") or {}
+        address = account.get("id")
+        if not address:
+            continue
+        try:
+            address = Web3.to_checksum_address(address)
+        except Exception:
+            continue
+        if int(address, 16) == 0:
+            continue
+        if address.lower() == "0x000000000000000000000000000000000000dead":
+            continue
+        accounts.add(address)
 
 
 def fetch_accounts():
     """
-    Fetch borrower positions from The Graph subgraph.
+    Fetch every available borrower-position page.
 
     Returns:
-        (total_positions, accounts, graph_block_number, graph_timestamp,
-         graph_error, pagination_complete)
+      (total_positions, accounts, graph_block_number, graph_timestamp,
+       graph_error, pagination_complete, block_pinning_supported,
+       positions_limit_reached)
     """
     url = get_subgraph_url()
     accounts = set()
@@ -213,95 +158,72 @@ def fetch_accounts():
     graph_timestamp = None
     graph_error = None
     pagination_complete = False
-    block_pinning_supported = None  # None = unknown after first try
+    block_pinning_supported = None
+    positions_limit_reached = False
 
-    print("\nFetching open borrower positions...")
-
-    # First page: always query WITH _meta to capture block metadata
+    print("\\nFetching open borrower positions...")
     try:
-        result = _subgraph_query_first_page(url)
-        meta = result.get("data", {}).get("_meta") or {}
+        first = _subgraph_query_page(url, 0)
+        meta = first["data"].get("_meta") or {}
         block_meta = meta.get("block") or {}
         if block_meta.get("number") is not None:
             graph_block_number = int(block_meta["number"])
         if block_meta.get("timestamp") is not None:
             graph_timestamp = int(block_meta["timestamp"])
-    except RuntimeError as exc:
+        positions = first["data"].get("positions") or []
+        total_positions += len(positions)
+        _extract_accounts(positions, accounts)
+        if len(positions) < PAGE_SIZE:
+            pagination_complete = True
+    except Exception as exc:
         graph_error = str(exc)
-        # If first page fails, we can't proceed with metadata-aware scanning
-        return total_positions, sorted(accounts), None, None, graph_error, False
+        return (total_positions, sorted(accounts), graph_block_number,
+                graph_timestamp, graph_error, False,
+                block_pinning_supported, positions_limit_reached)
 
-    # Subsequent pages: try block pinning, then fall back
-    for offset in range(PAGE_SIZE, MAX_POSITIONS, PAGE_SIZE):
-        # Try block pinning first if we don't know yet
-        if block_pinning_supported is None:
-            try:
-                result = _subgraph_query_subsequent_page(
-                    url, True, graph_block_number
-                )
-                block_pinning_supported = True
-            except RuntimeError as exc:
-                msg = str(exc).lower()
-                if "block" in msg or "unknown" in msg:
+    offset = len(positions)
+    while not pagination_complete:
+        if total_positions >= MAX_POSITIONS:
+            positions_limit_reached = True
+            break
+        try:
+            if block_pinning_supported is not False and graph_block_number is not None:
+                try:
+                    result = _subgraph_query_page(url, offset, graph_block_number)
+                    block_pinning_supported = True
+                except RuntimeError as exc:
+                    message = str(exc).lower()
+                    if "block" not in message and "unknown" not in message:
+                        raise
                     block_pinning_supported = False
-                else:
-                    raise
-
-        if block_pinning_supported is True:
-            result = _subgraph_query_subsequent_page(
-                url, True, graph_block_number
-            )
-        else:
-            result = _subgraph_query_subsequent_page(
-                url, False
-            )
-
-        positions = result.get("data", {}).get("positions", [])
+                    result = _subgraph_query_page(url, offset)
+            else:
+                result = _subgraph_query_page(url, offset)
+                if block_pinning_supported is None:
+                    block_pinning_supported = False
+            positions = result["data"].get("positions") or []
+        except Exception as exc:
+            graph_error = str(exc)
+            break
 
         if not positions:
             pagination_complete = True
             break
-
         total_positions += len(positions)
-
-        for position in positions:
-            account = position.get("account") or {}
-            address = account.get("id")
-
-            if not address:
-                continue
-
-            address = Web3.to_checksum_address(address)
-
-            if int(address, 16) == 0:
-                continue
-
-            if address.lower() == (
-                "0x0000000000000000000000000000000000000000dead"
-            ):
-                continue
-
-            accounts.add(address)
-
-        print(
-            "Positions fetched:",
-            total_positions,
-            "| Unique accounts:",
-            len(accounts)
-        )
-
+        _extract_accounts(positions, accounts)
+        print("Positions fetched:", total_positions, "| Unique accounts:", len(accounts))
+        offset += len(positions)
         if len(positions) < PAGE_SIZE:
             pagination_complete = True
             break
-
         if total_positions >= MAX_POSITIONS:
-            # We hit the position limit; don't know if more exist
-            pagination_complete = False
+            positions_limit_reached = True
             break
-
         time.sleep(0.2)
 
-    return total_positions, sorted(accounts), graph_block_number, graph_timestamp, graph_error, pagination_complete
+    return (total_positions, sorted(accounts), graph_block_number,
+            graph_timestamp, graph_error, pagination_complete,
+            block_pinning_supported, positions_limit_reached)
 
 
 # ---------------- RETRY / CLASSIFICATION ----------------
@@ -406,7 +328,7 @@ def classify_account(debt: Decimal, hf) -> str:
     if debt == 0:
         return "NO CURRENT DEBT"
     if hf is None:
-        return "NO DEBT DATA"
+        return "VALIDATION ERROR"
     if hf < 1:
         return "LIQUIDATION CANDIDATE"
     if hf <= Decimal("1.10"):
@@ -560,12 +482,24 @@ def main():
     print("AAVE BNB LIQUIDATION CANDIDATE SCANNER")
     print("Mode: READ ONLY")
 
-    total_positions, accounts = fetch_accounts()
+    discovery = fetch_accounts()
+    if len(discovery) >= 8:
+        (total_positions, accounts, graph_block_number, graph_timestamp,
+         graph_error, pagination_complete, block_pinning_supported,
+         positions_limit_reached) = discovery[:8]
+    else:
+        # Backward compatibility for test doubles and older integrations.
+        total_positions, accounts = discovery[:2]
+        graph_block_number = graph_timestamp = graph_error = None
+        pagination_complete = False
+        block_pinning_supported = None
+        positions_limit_reached = False
 
     print("\nTotal positions:", total_positions)
     print("Unique accounts:", len(accounts))
 
     unique_accounts_found = len(accounts)
+    accounts_limited = unique_accounts_found > MAX_ACCOUNTS
 
     accounts = accounts[:MAX_ACCOUNTS]
     print("Accounts selected for live validation:", len(accounts))
@@ -607,6 +541,7 @@ def main():
         "rpc_errors": 0,
         "total_retries": 0,
         "total_attempts": 0,
+        "validation_errors": 0,
     }
 
     for index, account in enumerate(accounts, start=1):
@@ -622,6 +557,7 @@ def main():
             stats["failed"] += 1
         elif item["status"] == "VALIDATION ERROR":
             stats["failed"] += 1
+            stats["validation_errors"] += 1
         else:
             stats["success"] += 1
 
@@ -667,6 +603,33 @@ def main():
         results, stats, total_positions, unique_accounts_found,
         len(accounts), initial_block, final_block
     )
+    output.update({
+        "graph_block_number": graph_block_number,
+        "graph_timestamp": graph_timestamp,
+        "graph_error": graph_error,
+        "pagination_complete": pagination_complete,
+        "block_pinning_supported": block_pinning_supported,
+        "positions_limit_reached": positions_limit_reached,
+        "accounts_limited": accounts_limited,
+        "failed_accounts": [
+            item["account"] for item in results
+            if item["status"] in ("RPC ERROR", "VALIDATION ERROR")
+        ],
+        "validation_errors": stats["validation_errors"],
+        "consistent_snapshot": False,
+        "coverage_status": "PARTIAL",
+        "scan_complete": False,
+    })
+
+    # COMPLETE requires complete discovery, no selection cap, no account errors,
+    # and identical graph/RPC block numbers with pinned pagination.
+    if (pagination_complete and not positions_limit_reached
+            and not accounts_limited and stats["failed"] == 0
+            and graph_error is None and block_pinning_supported is True
+            and graph_block_number == initial_block):
+        output["consistent_snapshot"] = True
+        output["coverage_status"] = "COMPLETE"
+        output["scan_complete"] = True
 
     write_outputs(output, results)
 
