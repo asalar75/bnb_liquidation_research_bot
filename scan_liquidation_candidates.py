@@ -408,6 +408,8 @@ def validate_account(pool, account, w3, block_identifier, initial_block):
         item["liquidation_threshold"] = liquidation_threshold
         item["health_factor"] = float(hf) if hf is not None else None
         item["status"] = classify_account(debt, hf)
+        if debt > 0 and hf is None:
+            item["error"] = "Health factor is unavailable for an account with non-zero debt"
 
     except Exception as exc:
         item["error"] = str(exc)
