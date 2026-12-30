@@ -41,6 +41,121 @@ from scan_liquidation_candidates import (
 )
 
 
+
+
+class SubgraphPaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.sleep_patch = patch("scan_liquidation_candidates.time.sleep")
+        self.sleep_patch.start()
+
+    def tearDown(self):
+        self.sleep_patch.stop()
+
+    def test_first_page_positions_are_included_and_single_page_is_complete(self):
+        page = {
+            "data": {
+                "positions": [
+                    {"account": {"id": "0x0000000000000000000000000000000000000001"}},
+                    {"account": {"id": "0x0000000000000000000000000000000000000002"}},
+                ],
+                "_meta": {"block": {"number": 123, "timestamp": 456}},
+            }
+        }
+        with patch("scan_liquidation_candidates.get_subgraph_url", return_value="url"), \
+             patch("scan_liquidation_candidates.MAX_POSITIONS", 10), \
+             patch("scan_liquidation_candidates.PAGE_SIZE", 5), \
+             patch("scan_liquidation_candidates._subgraph_query_page", return_value=page) as query:
+            result = scan.fetch_accounts()
+
+        total, accounts, block, timestamp, error, complete, pinned, limited = result
+        self.assertEqual(total, 2)
+        self.assertEqual(len(accounts), 2)
+        self.assertEqual((block, timestamp), (123, 456))
+        self.assertIsNone(error)
+        self.assertTrue(complete)
+        self.assertTrue(pinned)
+        self.assertFalse(limited)
+        query.assert_called_once_with("url", 0, page_size=5)
+
+    def test_second_page_uses_incremented_skip_and_block_pin(self):
+        first = {
+            "data": {
+                "positions": [
+                    {"account": {"id": "0x0000000000000000000000000000000000000001"}},
+                    {"account": {"id": "0x0000000000000000000000000000000000000002"}},
+                ],
+                "_meta": {"block": {"number": 123, "timestamp": 456}},
+            }
+        }
+        second = {"data": {"positions": [
+            {"account": {"id": "0x0000000000000000000000000000000000000003"}}
+        ]}}
+        with patch("scan_liquidation_candidates.get_subgraph_url", return_value="url"), \
+             patch("scan_liquidation_candidates.MAX_POSITIONS", 10), \
+             patch("scan_liquidation_candidates.PAGE_SIZE", 2), \
+             patch("scan_liquidation_candidates._subgraph_query_page", side_effect=[first, second]) as query:
+            result = scan.fetch_accounts()
+
+        total, accounts, block, timestamp, error, complete, pinned, limited = result
+        self.assertEqual(total, 3)
+        self.assertEqual(len(accounts), 3)
+        self.assertTrue(complete)
+        self.assertTrue(pinned)
+        self.assertFalse(limited)
+        self.assertEqual(query.call_args_list[0].args, ("url", 0))
+        self.assertEqual(query.call_args_list[1].args, ("url", 2, 123, 2))
+
+
+
+
+class CoverageEvaluationTests(unittest.TestCase):
+    def test_complete_requires_every_gate(self):
+        result = scan.evaluate_scan_completeness(
+            pagination_complete=True,
+            positions_limit_reached=False,
+            accounts_limited=False,
+            failed_accounts=[],
+            rpc_validation_ok=True,
+            historical_state_read_ok=True,
+            graph_error=None,
+            block_pinning_supported=True,
+            graph_block_number=100,
+            rpc_block_number=100,
+        )
+        self.assertEqual(result["coverage_status"], "COMPLETE")
+        self.assertTrue(result["scan_complete"])
+        self.assertTrue(result["consistent_snapshot"])
+
+    def test_any_missing_gate_keeps_scan_partial(self):
+        result = scan.evaluate_scan_completeness(
+            pagination_complete=True,
+            positions_limit_reached=False,
+            accounts_limited=False,
+            failed_accounts=["0xabc"],
+            rpc_validation_ok=True,
+            historical_state_read_ok=True,
+            graph_error=None,
+            block_pinning_supported=True,
+            graph_block_number=100,
+            rpc_block_number=100,
+        )
+        self.assertEqual(result["coverage_status"], "PARTIAL")
+        self.assertFalse(result["scan_complete"])
+        self.assertFalse(result["consistent_snapshot"])
+
+
+class MissingHealthFactorValidationTests(unittest.TestCase):
+    def test_nonzero_debt_without_health_factor_is_validation_error(self):
+        pool = MagicMock()
+        pool.functions.getUserAccountData.return_value.call.return_value = (
+            2 * 10**8, 10**8, 0, 0, 0, 2**256 - 1
+        )
+        item = validate_account(pool, "0xaa", MagicMock(), 123, 123)
+        self.assertEqual(item["status"], "VALIDATION ERROR")
+        self.assertIn("Health factor is unavailable", item["error"])
+        self.assertFalse(is_valid_account_status(item["status"]))
+
+
 class ClassifyTests(unittest.TestCase):
     def test_debt_zero(self):
         self.assertEqual(classify_account(Decimal("0"), None), "NO CURRENT DEBT")
@@ -55,8 +170,8 @@ class ClassifyTests(unittest.TestCase):
     def test_not_liquidatable(self):
         self.assertEqual(classify_account(Decimal("100"), Decimal("1.5")), "NOT LIQUIDATABLE NOW")
 
-    def test_no_debt_data(self):
-        self.assertEqual(classify_account(Decimal("100"), None), "NO DEBT DATA")
+    def test_debt_without_health_factor_is_validation_error(self):
+        self.assertEqual(classify_account(Decimal("100"), None), "VALIDATION ERROR")
 
 
 class RetryableErrorTests(unittest.TestCase):
@@ -403,6 +518,10 @@ class MainIntegrationTests(unittest.TestCase):
         orig_property = type(mock_w3.eth).block_number
         mock_w3.eth.block_number = PropertyMock(side_effect=_block_number_counter)
         mock_w3.eth.chain_id = 56
+        mock_w3.eth.get_block.return_value = {
+            "number": fixed if fixed is not None else block_value,
+            "hash": "0xabc",
+        }
 
         mock_pool = MagicMock()
         mock_w3.eth.contract.return_value = mock_pool
@@ -499,6 +618,7 @@ class MainIntegrationTests(unittest.TestCase):
         mock_w3 = MagicMock()
         mock_w3.is_connected.return_value = True
         mock_w3.eth.chain_id = 56
+        mock_w3.eth.get_block.return_value = {"number": fixed_block, "hash": "0xabc"}
 
         mock_pool = MagicMock()
         mock_w3.eth.contract.return_value = mock_pool
