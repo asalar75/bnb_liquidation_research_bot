@@ -80,8 +80,9 @@ def get_subgraph_url():
     )
 
 
-def _subgraph_query_page(url, offset, graph_block_number=None):
+def _subgraph_query_page(url, offset, graph_block_number=None, page_size=None):
     """Fetch one deterministic page; include _meta only on the first page."""
+    page_size = PAGE_SIZE if page_size is None else page_size
     block_clause = (
         ", block: { number: %d }" % graph_block_number
         if graph_block_number is not None else ""
@@ -113,7 +114,7 @@ def _subgraph_query_page(url, offset, graph_block_number=None):
       }
       %s
     }
-    """ % (PAGE_SIZE, offset, json.dumps(MARKET_IDS), block_clause, meta_field)
+    """ % (page_size, offset, json.dumps(MARKET_IDS), block_clause, meta_field)
     response = requests.post(url, json={"query": query}, timeout=60)
     if response.status_code != 200:
         raise RuntimeError("Graph HTTP error: " + str(response.status_code))
@@ -163,7 +164,8 @@ def fetch_accounts():
 
     print("\\nFetching open borrower positions...")
     try:
-        first = _subgraph_query_page(url, 0)
+        first_page_size = min(PAGE_SIZE, MAX_POSITIONS)
+        first = _subgraph_query_page(url, 0, page_size=first_page_size)
         meta = first["data"].get("_meta") or {}
         block_meta = meta.get("block") or {}
         if block_meta.get("number") is not None:
@@ -173,8 +175,9 @@ def fetch_accounts():
         positions = first["data"].get("positions") or []
         total_positions += len(positions)
         _extract_accounts(positions, accounts)
-        if len(positions) < PAGE_SIZE:
+        if len(positions) < first_page_size:
             pagination_complete = True
+            block_pinning_supported = True
     except Exception as exc:
         graph_error = str(exc)
         return (total_positions, sorted(accounts), graph_block_number,
@@ -186,19 +189,26 @@ def fetch_accounts():
         if total_positions >= MAX_POSITIONS:
             positions_limit_reached = True
             break
+        requested_page_size = min(PAGE_SIZE, MAX_POSITIONS - total_positions)
         try:
             if block_pinning_supported is not False and graph_block_number is not None:
                 try:
-                    result = _subgraph_query_page(url, offset, graph_block_number)
+                    result = _subgraph_query_page(
+                        url, offset, graph_block_number, requested_page_size
+                    )
                     block_pinning_supported = True
                 except RuntimeError as exc:
                     message = str(exc).lower()
                     if "block" not in message and "unknown" not in message:
                         raise
                     block_pinning_supported = False
-                    result = _subgraph_query_page(url, offset)
+                    result = _subgraph_query_page(
+                        url, offset, page_size=requested_page_size
+                    )
             else:
-                result = _subgraph_query_page(url, offset)
+                result = _subgraph_query_page(
+                    url, offset, page_size=requested_page_size
+                )
                 if block_pinning_supported is None:
                     block_pinning_supported = False
             positions = result["data"].get("positions") or []
@@ -213,7 +223,7 @@ def fetch_accounts():
         _extract_accounts(positions, accounts)
         print("Positions fetched:", total_positions, "| Unique accounts:", len(accounts))
         offset += len(positions)
-        if len(positions) < PAGE_SIZE:
+        if len(positions) < requested_page_size:
             pagination_complete = True
             break
         if total_positions >= MAX_POSITIONS:
