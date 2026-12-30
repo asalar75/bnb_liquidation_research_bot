@@ -106,6 +106,56 @@ class SubgraphPaginationTests(unittest.TestCase):
         self.assertEqual(query.call_args_list[1].args, ("url", 2, 123, 2))
 
 
+
+
+class CoverageEvaluationTests(unittest.TestCase):
+    def test_complete_requires_every_gate(self):
+        result = scan.evaluate_scan_completeness(
+            pagination_complete=True,
+            positions_limit_reached=False,
+            accounts_limited=False,
+            failed_accounts=[],
+            rpc_validation_ok=True,
+            historical_state_read_ok=True,
+            graph_error=None,
+            block_pinning_supported=True,
+            graph_block_number=100,
+            rpc_block_number=100,
+        )
+        self.assertEqual(result["coverage_status"], "COMPLETE")
+        self.assertTrue(result["scan_complete"])
+        self.assertTrue(result["consistent_snapshot"])
+
+    def test_any_missing_gate_keeps_scan_partial(self):
+        result = scan.evaluate_scan_completeness(
+            pagination_complete=True,
+            positions_limit_reached=False,
+            accounts_limited=False,
+            failed_accounts=["0xabc"],
+            rpc_validation_ok=True,
+            historical_state_read_ok=True,
+            graph_error=None,
+            block_pinning_supported=True,
+            graph_block_number=100,
+            rpc_block_number=100,
+        )
+        self.assertEqual(result["coverage_status"], "PARTIAL")
+        self.assertFalse(result["scan_complete"])
+        self.assertFalse(result["consistent_snapshot"])
+
+
+class MissingHealthFactorValidationTests(unittest.TestCase):
+    def test_nonzero_debt_without_health_factor_is_validation_error(self):
+        pool = MagicMock()
+        pool.functions.getUserAccountData.return_value.call.return_value = (
+            2 * 10**8, 10**8, 0, 0, 0, 2**256 - 1
+        )
+        item = validate_account(pool, "0xaa", MagicMock(), 123, 123)
+        self.assertEqual(item["status"], "VALIDATION ERROR")
+        self.assertIn("Health factor is unavailable", item["error"])
+        self.assertFalse(is_valid_account_status(item["status"]))
+
+
 class ClassifyTests(unittest.TestCase):
     def test_debt_zero(self):
         self.assertEqual(classify_account(Decimal("0"), None), "NO CURRENT DEBT")
