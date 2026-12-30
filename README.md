@@ -30,8 +30,7 @@ python -m pip install web3 requests
 python -m unittest discover -s tests -v
 ```
 
-There are currently **36 tests** (8 profitability tests + 28 scan tests).
-All must pass before running a live scan.
+Run the complete test suite before any live scan. The repository's test count is intentionally not hard-coded here; use unittest discovery to report the current count.
 
 ## Running a live scan (Windows PowerShell)
 
@@ -73,8 +72,10 @@ The script:
 - `snapshot_block` — the block at which each individual account was read; set only on success (None on error).
 - `attempted_block` — the block that was requested for that account.
 - `block_delta` — `snapshot_block - initial_block`; reported per account.
-- Results from different blocks are **not** presented as one simultaneous snapshot.
+- The scanner records the The Graph block and RPC block separately.
+- Historical RPC header availability is checked with `eth_getBlockByNumber`; each account's contract call is also made at the pinned RPC block.
 - RPC errors do not stop other accounts.
+- A scan is marked `COMPLETE` only when pagination is complete, no configured cap truncated discovery/validation, all selected account reads succeeded, historical RPC validation succeeded, Graph pagination is pinned, and Graph/RPC block numbers match. Otherwise the result is `PARTIAL`.
 
 ## Retry and error handling
 
@@ -106,9 +107,15 @@ JSON summary keys include: `initial_block`, `final_block`, `positions_fetched`, 
 - `NEAR LIQUIDATION` — health factor <= 1.10
 - `NOT LIQUIDATABLE NOW` — healthy account
 - `NO CURRENT DEBT` — debt is zero
-- `NO DEBT DATA` — health factor unavailable
+- `VALIDATION ERROR` — health factor unavailable despite non-zero debt, or another non-retryable data/read error
 - `RPC ERROR` — RPC failure after retries
-- `VALIDATION ERROR` — non-retryable contract/read error
+- `VALIDATION ERROR` — invalid/incomplete account data or non-retryable contract/read error
+
+## Scan completeness and coverage
+
+The JSON summary includes `coverage_status` (`COMPLETE` or `PARTIAL`), `scan_complete`, `pagination_complete`, `positions_limit_reached`, `accounts_limited`, `graph_block_number`, `rpc_validation_ok`, `historical_state_read_ok`, `consistent_snapshot`, and `failed_accounts`.
+
+A scan is deliberately reported as `PARTIAL` when a page fails, a configured position/account cap is reached, an account read/validation fails, historical RPC validation fails, Graph pagination cannot be block-pinned, or the Graph and RPC block numbers differ. The scanner does not silently upgrade a partial scan to complete.
 
 ## Known limitations
 
